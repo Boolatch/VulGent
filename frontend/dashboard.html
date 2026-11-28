@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VulGent — Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body class="dashboard">
+  <header class="app-header">
+    <div class="app-width app-header-row">
+      <span class="app-brand">VulGent</span>
+      <nav class="app-nav" aria-label="Account">
+        <a href="/login">Sign in</a>
+      </nav>
+    </div>
+  </header>
+  <div class="dashboard-header">
+    <div class="app-width">
+      <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
+        <button type="button" role="tab" id="accounts-tab" aria-controls="accounts" aria-selected="true">Chart of Accounts</button>
+        <button type="button" role="tab" id="profile-tab" aria-controls="profile" aria-selected="false" tabindex="-1" data-company-tab hidden>Profile</button>
+        <button type="button" role="tab" id="admin-tab" aria-controls="admin" aria-selected="false" tabindex="-1" data-company-tab hidden>Admin Panel</button>
+        <button type="button" role="tab" id="agent-tab" aria-controls="agent" aria-selected="false" tabindex="-1" data-company-tab hidden>Agentic AI</button>
+      </nav>
+    </div>
+  </div>
+
+  <main class="app-width dashboard-main">
+    <section id="accounts" class="card dashboard-panel" role="tabpanel" aria-labelledby="accounts-tab" tabindex="0">
+      <h1>Chart of Accounts</h1>
+      <div class="dashboard-uploads" role="group" aria-label="Accounting uploads">
+        <button type="button" disabled>Upload Chart of Accounts</button>
+        <button type="button" disabled>Upload Bank Statement</button>
+        <button type="button" disabled>Upload Receipt</button>
+      </div>
+      <div class="dashboard-table">
+        <table aria-labelledby="accounts-tab">
+          <thead>
+            <tr>
+              <th scope="col">Account code</th>
+              <th scope="col">Account name</th>
+              <th scope="col">Type</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="profile" class="card dashboard-panel" role="tabpanel" aria-labelledby="profile-tab" tabindex="0" hidden></section>
+    <section id="admin" class="card dashboard-panel" role="tabpanel" aria-labelledby="admin-tab" tabindex="0" hidden></section>
+    <section id="agent" class="card dashboard-panel" role="tabpanel" aria-labelledby="agent-tab" tabindex="0" hidden></section>
+  </main>
+</body>
+</html>

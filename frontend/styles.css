@@ -43,19 +43,6 @@ body {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
 }
 
-.badge {
-  display: inline-block;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--primary);
-  background: #eff6ff;
-  padding: 0.25rem 0.6rem;
-  border-radius: 999px;
-  margin-bottom: 0.75rem;
-}
-
 h1 {
   margin: 0 0 0.4rem;
   font-size: 1.5rem;
@@ -226,6 +213,145 @@ button[type="submit"]:disabled {
 
 .owner-banner strong {
   color: var(--text);
+}
+
+body.dashboard,
+body.auth-page {
+  display: block;
+  padding: 0;
+}
+
+.app-header {
+  background: #142138;
+  color: #fff;
+}
+
+.app-width {
+  width: min(70rem, calc(100% - 2rem));
+  margin-inline: auto;
+}
+
+.app-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 4rem;
+  padding-block: 0.625rem;
+}
+
+.app-brand {
+  color: inherit;
+  font-size: 1.25rem;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.app-nav a {
+  border-radius: 0.5rem;
+  color: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  padding: 0.625rem 0.875rem;
+  text-decoration: none;
+}
+
+.app-nav a:hover,
+.app-nav a[aria-current="page"] {
+  background: #2b4063;
+}
+
+.auth-page .container {
+  width: calc(100% - 2rem);
+  margin: clamp(1.5rem, 5vw, 4rem) auto;
+}
+
+.auth-page .card {
+  padding: clamp(1.25rem, 5vw, 2.5rem);
+}
+
+.auth-page h1 {
+  font-size: clamp(1.625rem, 4vw, 2rem);
+  margin-bottom: 1.25rem;
+}
+
+.auth-compact {
+  max-width: 420px;
+}
+
+.dashboard-header {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.dashboard-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.dashboard-tabs button {
+  background: transparent;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding-inline: 0.75rem;
+}
+
+.dashboard-tabs button[aria-selected="true"] {
+  color: var(--primary);
+  border-bottom-color: currentColor;
+}
+
+.dashboard-tabs button[hidden] {
+  display: none;
+}
+
+.dashboard-main {
+  padding-block: clamp(1rem, 4vw, 2.5rem);
+}
+
+.dashboard-panel {
+  min-height: 15rem;
+  padding: clamp(1rem, 4vw, 2rem);
+}
+
+.dashboard-uploads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 1rem 1.5rem;
+}
+
+.dashboard-uploads button:disabled {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.dashboard-table {
+  overflow-x: auto;
+}
+
+.dashboard-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.dashboard-table th {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 0.875rem;
 }
 
 @media (max-width: 560px) {

@@ -6,11 +6,19 @@
   <title>VulGent — Create Company</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
+<body class="auth-page">
+  <header class="app-header">
+    <div class="app-width app-header-row">
+      <a class="app-brand" href="/">VulGent</a>
+      <nav class="app-nav" aria-label="Account">
+        <a href="/login">Sign in</a>
+        <a href="/register">Register</a>
+      </nav>
+    </div>
+  </header>
   <main class="container">
     <section class="card">
-      <span class="badge">Company Setup</span>
-      <h1>Create Your Company</h1>
+      <h1>Create your company</h1>
       <p class="subtitle">
         Complete your company details. Your registered account will be assigned as the <strong>Owner</strong>.
       </p>
@@ -144,7 +152,9 @@
 
         sessionStorage.removeItem("pending_company_owner_id");
         sessionStorage.removeItem("pending_company_owner_email");
-        showStatus("success", data.message || "Company created successfully.", data);
+        sessionStorage.setItem("dashboard_has_company", "true");
+        window.location.replace("/dashboard");
+        return;
       } catch (err) {
         showStatus("error", `Network error: ${err.message}`);
       } finally {

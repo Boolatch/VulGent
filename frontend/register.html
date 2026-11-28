@@ -6,12 +6,19 @@
   <title>VulGent — Register</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
+<body class="auth-page">
+  <header class="app-header">
+    <div class="app-width app-header-row">
+      <a class="app-brand" href="/">VulGent</a>
+      <nav class="app-nav" aria-label="Account">
+        <a href="/login">Sign in</a>
+        <a href="/register" aria-current="page">Register</a>
+      </nav>
+    </div>
+  </header>
   <main class="container">
     <section class="card">
-      <span class="badge">Testing Frontend</span>
-      <h1>Create an Account</h1>
-      <p class="subtitle">Register a new user in Supabase Auth and <code>public.users</code>.</p>
+      <h1>Create an account</h1>
 
       <form id="register-form">
         <div class="grid">
@@ -105,6 +112,7 @@
           return;
         }
 
+        sessionStorage.removeItem("dashboard_has_company");
         if (wantsCompany && data.user_id) {
           sessionStorage.setItem("pending_company_owner_id", data.user_id);
           sessionStorage.setItem("pending_company_owner_email", data.email || "");
@@ -116,8 +124,7 @@
           return;
         }
 
-        showStatus("success", data.message || "Registered successfully.", data);
-        form.reset();
+        window.location.replace(data.requires_email_confirmation ? "/login?confirm=1" : "/dashboard");
       } catch (err) {
         showStatus("error", `Network error: ${err.message}`);
       } finally {

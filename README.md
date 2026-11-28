@@ -28,7 +28,7 @@ Start FastAPI:
 ```bash
    python -m uvicorn main:app --reload
    ```
-Open Swagger UI to inspect the registered routes.
+Open `http://127.0.0.1:8000` for the workspace or `/docs` for Swagger UI. Apply the Supabase workspace migrations before signing in. See [workspace setup](RBAC.md) for details. API clients using the original bearer-token login and logout can use `/legacy/auth/login` and `/legacy/auth/logout`.
 Try document retrieval
 Use a synthetic vendor policy PDF and call the helpers from the project directory:
 ```python

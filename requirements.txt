@@ -1,0 +1,11 @@
+easyocr
+fastapi
+numpy
+ollama
+openpyxl
+PyMuPDF
+python-docx
+python-dotenv
+python-multipart
+supabase
+uvicorn

@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime, date
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from uuid import uuid4
 
 import easyocr  # Read text from images when OCR is needed.
@@ -22,11 +22,16 @@ from fastapi import (
     status,
     Depends,
     Response,
+    Request,
     Cookie,
 )
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
+from postgrest.exceptions import APIError
+from supabase_auth.errors import AuthApiError
+
+from statement_rows import transactions_from_pdf
 
 
 # Load the .env beside this file; existing environment variables take precedence.
@@ -46,11 +51,14 @@ def get_auth_client():
 
 security = HTTPBearer()
 
-app = FastAPI(title="Dummy Company Commerce API")
+app = FastAPI(title="VulGent")
 
 FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+WORKSPACE_UI_DIR = Path(__file__).resolve().parent / "rbac_ui"
+app.mount("/workspace-assets", StaticFiles(directory=WORKSPACE_UI_DIR), name="workspace-static")
 
 # from customer_part import router as customer_part_router
 # app.include_router(customer_part_router)
@@ -64,17 +72,11 @@ def _clean_optional_text(value: Optional[str]) -> Optional[str]:
     return stripped or None
 
 
-@app.get("/", tags=["Frontend"])
 @app.get("/register", tags=["Frontend"])
 def serve_register_page():
-    """Serve the testing registration page."""
+    """Serve the registration page."""
     return FileResponse(FRONTEND_DIR / "register.html")
 
-
-@app.get("/create-company", tags=["Frontend"])
-def serve_create_company_page():
-    """Serve the testing company creation page."""
-    return FileResponse(FRONTEND_DIR / "create_company.html")
 
 def parse_document(file_path):
     """Return consistently formatted document text and its document type."""
@@ -655,11 +657,12 @@ def register_user(
             detail=f"Registration failed: {str(e)}"
         )
 
-@app.post("/auth/login", tags=["Authentication"])
+@app.post("/legacy/auth/login", tags=["Authentication"])
 def login_user(
     response: Response,
     email: str = Form(...),
     password: str = Form(...),
+    dashboard: bool = Form(False),
 ):
     """Authenticate a user through Supabase Auth."""
     try:
@@ -676,6 +679,25 @@ def login_user(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password."
+            )
+
+        dashboard_data = {}
+        if dashboard:
+            try:
+                profile = (
+                    auth_client.table("users")
+                    .select("company_id")
+                    .eq("auth_user_id", auth_response.user.id)
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as e:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Could not check company affiliation. Please try again.",
+                ) from e
+            dashboard_data["has_company"] = any(
+                user["company_id"] is not None for user in profile.data
             )
 
         # Store refresh token in an HTTP-only cookie.
@@ -696,6 +718,7 @@ def login_user(
             "access_token": auth_response.session.access_token,
             "refresh_token": auth_response.session.refresh_token,
             "token_type": "bearer",
+            **dashboard_data,
         }
 
     except HTTPException:
@@ -708,7 +731,7 @@ def login_user(
             detail="Login failed. Check your credentials or verify your email."
         )
 
-@app.post("/auth/logout", tags=["Authentication"])
+@app.post("/legacy/auth/logout", tags=["Authentication"])
 def logout_user(
     response: Response,
     credentials: HTTPAuthorizationCredentials = Depends(security),
@@ -953,10 +976,120 @@ def get_company_policies():
 
 
 # 4. AGENT
-@app.post("/agent/chat", tags=["Agent"])
 def agent_chat():
     # TODO: Define chat inputs and connect to a Qwen model through Ollama.
     pass
+
+
+SESSION_COOKIE = "workspace_session"
+WORKSPACE_FUNCTIONS = {
+    "profile": "workspace_profile",
+    "contacts": "workspace_contacts",
+    "records": "workspace_read_records",
+    "account-records": "workspace_read_records",
+    "record": "workspace_write_record",
+    "member": "manage_company_member",
+    "employee-contact": "workspace_employee_contact",
+    "company": "workspace_create_company",
+}
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/login", include_in_schema=False)
+@app.get("/create-company", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    return FileResponse(WORKSPACE_UI_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+
+def same_origin(request: Request):
+    origin = request.headers.get("origin")
+    if origin is not None and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Cross-origin request denied.")
+
+
+@app.post("/auth/login", dependencies=[Depends(same_origin)])
+def login(request: Request, response: Response, email: str = Form(...), password: str = Form(...)):
+    client = get_auth_client()
+    try:
+        session = client.auth.sign_in_with_password({"email": email, "password": password}).session
+    except AuthApiError as exc:
+        raise HTTPException(401, "Check your credentials and email confirmation.") from exc
+    if not session:
+        raise HTTPException(401, "Sign in failed.")
+    response.set_cookie(
+        SESSION_COOKIE, session.access_token, httponly=True, secure=request.url.scheme == "https",
+        samesite="strict", max_age=session.expires_in, path="/",
+    )
+    return {"message": "Signed in."}
+
+
+@app.post("/auth/logout", dependencies=[Depends(same_origin)])
+def logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"message": "Signed out."}
+
+
+def authenticated_client(request: Request):
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        raise HTTPException(401, "Sign in to continue.")
+    client = get_auth_client()
+    try:
+        identity = client.auth.get_user(token)
+    except AuthApiError as exc:
+        raise HTTPException(401, "Your session has expired. Sign in again.") from exc
+    if not identity or not identity.user:
+        raise HTTPException(401, "Sign in to continue.")
+    client.postgrest.auth(token)
+    return client
+
+
+def rpc(client, name: str, arguments: dict):
+    try:
+        return client.rpc(name, arguments).execute().data
+    except APIError as exc:
+        errors = {"42501": 403, "22023": 400, "23502": 400, "23514": 400, "23505": 409, "PGRST301": 401}
+        code = errors.get(exc.code, 503)
+        message = exc.message if exc.code in {"42501", "22023"} else {
+            400: "Check the submitted fields.",
+            401: "Sign in again.",
+            409: "That record already exists or the account already belongs to a company.",
+            503: "The workspace is unavailable. Check that the database migrations are installed.",
+        }[code]
+        raise HTTPException(code, message) from exc
+
+
+@app.post("/workspace/{operation}", dependencies=[Depends(same_origin)])
+def workspace(operation: str, arguments: dict[str, Any], client=Depends(authenticated_client)):
+    function = WORKSPACE_FUNCTIONS.get(operation)
+    if function is None:
+        raise HTTPException(404, "Unknown workspace operation.")
+    records = rpc(client, function, arguments)
+    if operation == "account-records":
+        for record in records:
+            encoded = record.get("content_base64")
+            if encoded and record["kind"] in {"bank_statement", "chart_of_accounts"}:
+                record["statement_rows"] = transactions_from_pdf(encoded)
+    return records
+
+
+@app.delete("/workspace/account", dependencies=[Depends(same_origin)])
+def delete_account(arguments: dict[str, Any], response: Response, client=Depends(authenticated_client)):
+    rpc(client, "workspace_delete_account", {
+        "confirmation": arguments.get("confirmation"),
+        "successor_id": arguments.get("successor_id"),
+    })
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"message": "Account deleted."}
+
+
+@app.post("/agent/chat", dependencies=[Depends(same_origin)])
+def agent(client=Depends(authenticated_client)):
+    profiles = rpc(client, "workspace_profile", {})
+    if not profiles or not profiles[0]["company_id"] or profiles[0]["role"] not in {"Owner", "Admin", "Employee"}:
+        raise HTTPException(403, "Company staff access is required.")
+    return agent_chat()
 
 
 def test_search_documents():
