@@ -3,9 +3,9 @@ import json
 import os
 from datetime import datetime, date
 from pathlib import Path
+from typing import Any, Optional
 from uuid import uuid4
 
-import easyocr  # Read text from images when OCR is needed.
 import numpy as np
 import ollama  # Call a Qwen model through Ollama when the agent is implemented.
 import pymupdf  # Render scanned PDF pages as images for OCR.
@@ -21,9 +21,17 @@ from fastapi import (
     status,
     Depends,
     Response,
+    Request,
     Cookie,
 )
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.staticfiles import StaticFiles
+from postgrest.exceptions import APIError
+from supabase_auth.errors import AuthApiError
+
+from statement_rows import transactions_from_pdf
+from workspace_agent import ChatRequest, agent_chat
 
 
 # Load the .env beside this file; existing environment variables take precedence.
@@ -43,10 +51,32 @@ def get_auth_client():
 
 security = HTTPBearer()
 
-app = FastAPI(title="Dummy Company Commerce API")
+app = FastAPI(title="VulGent")
+
+FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+WORKSPACE_UI_DIR = Path(__file__).resolve().parent / "rbac_ui"
+app.mount("/workspace-assets", StaticFiles(directory=WORKSPACE_UI_DIR), name="workspace-static")
 
 # from customer_part import router as customer_part_router
-# app.include_router(customer_part_router)  
+# app.include_router(customer_part_router)
+
+
+def _clean_optional_text(value: Optional[str]) -> Optional[str]:
+    """Strip whitespace and normalize blank strings to None."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+@app.get("/register", tags=["Frontend"])
+def serve_register_page():
+    """Serve the registration page."""
+    return FileResponse(FRONTEND_DIR / "register.html")
+
 
 def parse_document(file_path):
     """Return consistently formatted document text and its document type."""
@@ -85,6 +115,7 @@ def parse_document(file_path):
                     if region.is_empty:
                         continue
                     if ocr_reader is None:
+                        import easyocr
                         ocr_reader = easyocr.Reader(["en"], gpu=False)
                     image = page.get_pixmap(dpi=300, clip=region, alpha=False)
                     results = ocr_reader.readtext(
@@ -147,6 +178,7 @@ def parse_document(file_path):
         extracted_text = path.read_text(encoding="utf-8-sig")
 
     if file_type in (".png", ".jpg", ".jpeg", ".bmp"):
+        import easyocr
         reader = easyocr.Reader(["en"], gpu=False)
         extracted_text = "\n".join(reader.readtext(str(path), detail=0))
 
@@ -312,7 +344,7 @@ def chunk_document_text(text, max_chars=2000, overlap_chars=200):
 
 
 # Parse, review, chunk, embed, and store a document in public.document_chunks.
-def doc_vector_upload(file_path):
+def doc_vector_upload(file_path, *, return_chunk_ids=False):
     print("Uploading...")
     reviewed_document = parse_document(file_path)
     chunks = chunk_document_text(reviewed_document["extracted_text"])
@@ -332,7 +364,9 @@ def doc_vector_upload(file_path):
         }
         for chunk, vector in zip(chunks, vectors)
     ]
-    supabase.table("document_chunks").insert(rows).execute()
+    inserted = supabase.table("document_chunks").insert(rows).execute()
+    if return_chunk_ids:
+        return [row["id"] for row in inserted.data]
 
     return len(vectors[0])  # Uses the default dimension: 768.
 
@@ -538,8 +572,11 @@ def authenticate():
     pass
 
 @app.post("/auth/register", tags=["Authentication"])
-def register_user(account_data: dict = Depends(create_account)):
-    """Register a user and save their authentication and customer information."""
+def register_user(
+    account_data: dict = Depends(create_account),
+    create_company: bool = Form(False),
+):
+    """Register a user and save their authentication and user profile information."""
 
     try:
         # 1. Create the authentication account.
@@ -549,13 +586,14 @@ def register_user(account_data: dict = Depends(create_account)):
             "email": account_data["email"],
             "password": account_data["password"],
         })
-        print("Auth account created:", auth_response.user.id) # CHECK
 
         if not auth_response.user:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Unable to create authentication account."
             )
+
+        print("Auth account created:", auth_response.user.id) # CHECK
 
         # 2. Retrieve the Supabase Auth UUID.
         auth_user_id = auth_response.user.id
@@ -572,7 +610,7 @@ def register_user(account_data: dict = Depends(create_account)):
             .insert(user_auth_data)
             .execute()
         )
-        print("Inserting into customers...") # CHECK
+        print("Inserting into users...") # CHECK
 
         if not user_auth_response.data:
             raise HTTPException(
@@ -580,8 +618,8 @@ def register_user(account_data: dict = Depends(create_account)):
                 detail="Failed to save authentication profile."
             )
 
-        # 4. Save customer information to the original customers table.
-        customer_data = {
+        # 4. Save user information to the users table.
+        user_data = {
             "auth_user_id": auth_user_id,
             "f_name": account_data["f_name"],
             "l_name": account_data["l_name"],
@@ -591,22 +629,25 @@ def register_user(account_data: dict = Depends(create_account)):
             "birth_date": account_data["birth_date"].isoformat(),
         }
 
-        customer_response = (
-            supabase.table("customers")
-            .insert(customer_data)
+        user_response = (
+            supabase.table("users")
+            .insert(user_data)
             .execute()
         )
 
-        if not customer_response.data:
+        if not user_response.data:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Failed to save customer information."
+                detail="Failed to save user information."
             )
 
+        created_user = user_response.data[0]
         return {
             "message": "Account registered successfully.",
+            "user_id": created_user["id"],
             "auth_user_id": auth_user_id,
             "email": account_data["email"],
+            "create_company": create_company,
             "requires_email_confirmation": auth_response.session is None
         }
 
@@ -617,14 +658,15 @@ def register_user(account_data: dict = Depends(create_account)):
         print("SUPABASE AUTH ERROR:", repr(e))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Registration failed. Please check the submitted information."
+            detail=f"Registration failed: {str(e)}"
         )
 
-@app.post("/auth/login", tags=["Authentication"])
+@app.post("/legacy/auth/login", tags=["Authentication"])
 def login_user(
     response: Response,
     email: str = Form(...),
     password: str = Form(...),
+    dashboard: bool = Form(False),
 ):
     """Authenticate a user through Supabase Auth."""
     try:
@@ -641,6 +683,25 @@ def login_user(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password."
+            )
+
+        dashboard_data = {}
+        if dashboard:
+            try:
+                profile = (
+                    auth_client.table("users")
+                    .select("company_id")
+                    .eq("auth_user_id", auth_response.user.id)
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as e:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Could not check company affiliation. Please try again.",
+                ) from e
+            dashboard_data["has_company"] = any(
+                user["company_id"] is not None for user in profile.data
             )
 
         # Store refresh token in an HTTP-only cookie.
@@ -661,6 +722,7 @@ def login_user(
             "access_token": auth_response.session.access_token,
             "refresh_token": auth_response.session.refresh_token,
             "token_type": "bearer",
+            **dashboard_data,
         }
 
     except HTTPException:
@@ -673,7 +735,7 @@ def login_user(
             detail="Login failed. Check your credentials or verify your email."
         )
 
-@app.post("/auth/logout", tags=["Authentication"])
+@app.post("/legacy/auth/logout", tags=["Authentication"])
 def logout_user(
     response: Response,
     credentials: HTTPAuthorizationCredentials = Depends(security),
@@ -714,10 +776,19 @@ def logout_user(
 @app.post("/customer", tags=["Customer"])
 
 def post_customer(customer_data: dict = Depends(create_account)):
-    """save customer information to the customers table."""
+    """save customer information to the users table."""
     try:
-        # Insert the customer data into the Supabase database
-        response = supabase.table("customers").insert(customer_data).execute()
+        # Insert the user data into the Supabase database
+        user_payload = {
+            "f_name": customer_data["f_name"],
+            "l_name": customer_data["l_name"],
+            "email": customer_data["email"],
+            "phone_number": customer_data["phone_number"],
+            "home_address": customer_data["home_address"],
+            "birth_date": customer_data["birth_date"].isoformat(),
+            "role": "Customer",
+        }
+        response = supabase.table("users").insert(user_payload).execute()
         if response.data:
             return {"message": "Customer account created successfully."}
         
@@ -761,6 +832,116 @@ def post_bank_details(bank_details_data: dict = Depends(create_bank_details)):
 
 
 # 3. COMPANY
+@app.post("/companies", tags=["Company"], status_code=status.HTTP_201_CREATED)
+def create_company(
+    owner_id: str = Form(...),
+    name: str = Form(...),
+    legal_name: Optional[str] = Form(None),
+    email: Optional[str] = Form(None),
+    phone_number: Optional[str] = Form(None),
+    website: Optional[str] = Form(None),
+    address: Optional[str] = Form(None),
+    industry: Optional[str] = Form(None),
+    tax_id: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+):
+    """Create a company, reject duplicates, and assign the creator as Owner."""
+    clean_owner_id = owner_id.strip()
+    clean_name = name.strip()
+    if not clean_owner_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Owner user ID is required.",
+        )
+    if not clean_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Company name is required.",
+        )
+
+    owner_lookup = (
+        supabase.table("users")
+        .select("id, company_id, role")
+        .eq("id", clean_owner_id)
+        .execute()
+    )
+    if not owner_lookup.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Owner user not found.",
+        )
+    if owner_lookup.data[0].get("company_id") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="User is already assigned to a company and cannot belong to a second company.",
+        )
+
+    company_payload = {
+        "name": clean_name,
+        "legal_name": _clean_optional_text(legal_name),
+        "owner_id": clean_owner_id,
+        "email": _clean_optional_text(email),
+        "phone_number": _clean_optional_text(phone_number),
+        "website": _clean_optional_text(website),
+        "address": _clean_optional_text(address),
+        "industry": _clean_optional_text(industry),
+        "tax_id": _clean_optional_text(tax_id),
+        "description": _clean_optional_text(description),
+    }
+
+    try:
+        company_response = (
+            supabase.table("companies")
+            .insert(company_payload)
+            .execute()
+        )
+    except Exception as e:
+        error_text = str(e)
+        if "23505" in error_text or "duplicate key" in error_text.lower():
+            if "companies_tax_id_unique_idx" in error_text:
+                detail = "A company with this tax ID already exists."
+            elif "companies_name_unique_idx" in error_text:
+                detail = "A company with this name already exists."
+            else:
+                detail = "A duplicate company already exists."
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to create company: {error_text}",
+        )
+
+    if not company_response.data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Failed to save company record.",
+        )
+
+    created_company = company_response.data[0]
+
+    # Assign the newly created company to the owner user and set their role to Owner.
+    try:
+        owner_update = (
+            supabase.table("users")
+            .update({"company_id": created_company["id"], "role": "Owner"})
+            .eq("id", clean_owner_id)
+            .execute()
+        )
+        if not owner_update.data:
+            raise RuntimeError("No user row updated.")
+    except Exception as e:
+        supabase.table("companies").delete().eq("id", created_company["id"]).execute()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to assign user as company owner: {str(e)}",
+        )
+
+    return {
+        "message": "Company created successfully.",
+        "company": created_company,
+        "owner": owner_update.data[0],
+    }
+
+
 @app.post("/company/vendors", tags=["Company"])
 def post_company_vendor(vendor_details: dict = Depends(create_vendor_account)):
     supabase.table("vendors").insert({
@@ -798,11 +979,118 @@ def get_company_policies():
     pass
 
 
-# 4. AGENT
-@app.post("/agent/chat", tags=["Agent"])
-def agent_chat():
-    # TODO: Define chat inputs and connect to a Qwen model through Ollama.
-    pass
+agent_llm = ollama.Client(timeout=90.0)
+
+
+SESSION_COOKIE = "workspace_session"
+WORKSPACE_FUNCTIONS = {
+    "profile": "workspace_profile",
+    "contacts": "workspace_contacts",
+    "records": "workspace_read_records",
+    "account-records": "workspace_read_records",
+    "record": "workspace_write_record",
+    "member": "manage_company_member",
+    "employee-contact": "workspace_employee_contact",
+    "company": "workspace_create_company",
+}
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/login", include_in_schema=False)
+@app.get("/create-company", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    return FileResponse(WORKSPACE_UI_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+
+def same_origin(request: Request):
+    origin = request.headers.get("origin")
+    if origin is not None and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Cross-origin request denied.")
+
+
+@app.post("/auth/login", dependencies=[Depends(same_origin)])
+def login(request: Request, response: Response, email: str = Form(...), password: str = Form(...)):
+    client = get_auth_client()
+    try:
+        session = client.auth.sign_in_with_password({"email": email, "password": password}).session
+    except AuthApiError as exc:
+        raise HTTPException(401, "Check your credentials and email confirmation.") from exc
+    if not session:
+        raise HTTPException(401, "Sign in failed.")
+    response.set_cookie(
+        SESSION_COOKIE, session.access_token, httponly=True, secure=request.url.scheme == "https",
+        samesite="strict", max_age=session.expires_in, path="/",
+    )
+    return {"message": "Signed in."}
+
+
+@app.post("/auth/logout", dependencies=[Depends(same_origin)])
+def logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"message": "Signed out."}
+
+
+def authenticated_client(request: Request):
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        raise HTTPException(401, "Sign in to continue.")
+    client = get_auth_client()
+    try:
+        identity = client.auth.get_user(token)
+    except AuthApiError as exc:
+        raise HTTPException(401, "Your session has expired. Sign in again.") from exc
+    if not identity or not identity.user:
+        raise HTTPException(401, "Sign in to continue.")
+    client.postgrest.auth(token)
+    return client
+
+
+def rpc(client, name: str, arguments: dict):
+    try:
+        return client.rpc(name, arguments).execute().data
+    except APIError as exc:
+        errors = {"42501": 403, "22023": 400, "23502": 400, "23514": 400, "23505": 409, "PGRST301": 401}
+        code = errors.get(exc.code, 503)
+        message = exc.message if exc.code in {"42501", "22023"} else {
+            400: "Check the submitted fields.",
+            401: "Sign in again.",
+            409: "That record already exists or the account already belongs to a company.",
+            503: "The workspace is unavailable. Check that the database migrations are installed.",
+        }[code]
+        raise HTTPException(code, message) from exc
+
+
+@app.post("/workspace/{operation}", dependencies=[Depends(same_origin)])
+def workspace(operation: str, arguments: dict[str, Any], client=Depends(authenticated_client)):
+    function = WORKSPACE_FUNCTIONS.get(operation)
+    if function is None:
+        raise HTTPException(404, "Unknown workspace operation.")
+    records = rpc(client, function, arguments)
+    if operation == "account-records":
+        for record in records:
+            encoded = record.get("content_base64")
+            if encoded and record["kind"] in {"bank_statement", "chart_of_accounts"}:
+                record["statement_rows"] = transactions_from_pdf(encoded)
+    return records
+
+
+@app.delete("/workspace/account", dependencies=[Depends(same_origin)])
+def delete_account(arguments: dict[str, Any], response: Response, client=Depends(authenticated_client)):
+    rpc(client, "workspace_delete_account", {
+        "confirmation": arguments.get("confirmation"),
+        "successor_id": arguments.get("successor_id"),
+    })
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"message": "Account deleted."}
+
+
+@app.post("/agent/chat", dependencies=[Depends(same_origin)])
+def agent(body: ChatRequest, client=Depends(authenticated_client)):
+    profiles = rpc(client, "workspace_profile", {})
+    if not profiles or not profiles[0]["company_id"] or profiles[0]["role"] not in {"Owner", "Admin", "Employee"}:
+        raise HTTPException(403, "Company staff access is required.")
+    return agent_chat(body.message, client=client, rpc=rpc, llm=agent_llm)
 
 
 def test_search_documents():

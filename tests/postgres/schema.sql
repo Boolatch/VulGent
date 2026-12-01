@@ -1,0 +1,21 @@
+create role authenticated;
+create role anon;
+create schema auth;
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('app.test_uid',true),'')::uuid $$;
+grant usage on schema auth to authenticated;
+create table auth.users (id uuid primary key);
+create table public.companies (id uuid primary key default gen_random_uuid(), name text, owner_id uuid, updated_at timestamptz, description text, email text, industry text, website text, legal_name text,phone_number text,address text);
+create table public.users (id uuid primary key default gen_random_uuid(), auth_user_id uuid, email text,company_id uuid, role text, f_name text,l_name text,phone_number text, home_address text, birth_date date);
+create table public.user_auth(id uuid primary key default gen_random_uuid(),auth_user_id uuid unique, username text,email text);
+
+create table public.customer_bank_details(id uuid primary key default gen_random_uuid(),customer_id uuid, bank_name text,account_type text, account_number_last_four text,status text,is_primary boolean,account_number_encrypted text);
+create table public.bank_statements(id uuid primary key default gen_random_uuid(),customer_id uuid, bank_name text,statement_period_start date,statement_period_end date, opening_balance numeric,closing_balance numeric,total_deposits numeric,total_withdrawals numeric,currency text);
+create table public.vendors(id uuid primary key, name text,contact_name text,email text,phone text,address text,description text);
+create schema extensions;
+create extension vector with schema extensions;
+grant usage on schema extensions to authenticated;
+create table public.document_chunks(id bigint primary key,content text,document_type text, embedding extensions.vector);
+create table public.company_document_chunks(id uuid primary key,content text,document_type text,embedding extensions.vector);
+create table public.vendor_document_chunks(like public.company_document_chunks including all);
+create table public.receipts(id uuid primary key default gen_random_uuid(), customer_id uuid, merchant_name text, purchase_date timestamptz, total_amount numeric,tax_amount numeric,tip_amount numeric,currency varchar,payment_method text,category text,is_reimbursable bool,status text,file_path text,raw_ocr_text text,metadata jsonb,created_at timestamptz);
+grant select on all tables in schema public to authenticated;

@@ -1,0 +1,13 @@
+#status:empty { display: none; }
+[hidden] { display: none !important; }
+#status { color: var(--muted); overflow-wrap: anywhere; }
+#sections { margin-bottom: 1rem; }
+#sections button[aria-current="page"] { color: var(--primary); border-bottom-color: currentColor; }
+#content form { margin-block: 1.25rem; }
+#content ul { padding-left: 1.25rem; }
+#content li { margin-block: 0.65rem; overflow-wrap: anywhere; }
+#content input[type="number"], #content select {
+  width: 100%; padding: 0.65rem; border: 1px solid var(--border);
+  border-radius: 8px; background: white; font: inherit;
+}
+#content button + button { margin-left: 0.5rem; }

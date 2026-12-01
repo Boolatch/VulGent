@@ -1,12 +1,21 @@
 ### VulGent ###
 
 VulGent is an AI security lab built around a fictional company. The company has customers, vendors, and internal policies, and the project is building one assistant to help people work with that data. The goal is to turn that setting into short, CTF-style exercises about document trust, access control, and agent tool permissions.
-What’s implemented
-Document ingestion. Extracts text from PDFs, Word documents, spreadsheets, CSVs, text files, and images. Uses OCR where needed and asks Qwen to normalize and classify the text.
+
+### What’s implemented ###
+
+## Document ingestion
+
+Extracts text from PDFs, Word documents, spreadsheets, CSVs, text files, and images. Uses OCR where needed and asks Qwen to normalize and classify the text.
 Retrieval-augmented generation (RAG). Splits documents into overlapping chunks, embeds them with EmbeddingGemma, and stores them in Supabase. The Python helper `answer_question()` retrieves relevant chunks and returns a Qwen answer with source labels.
-Company API and authentication. FastAPI exposes customer and vendor routes alongside Supabase Auth endpoints for registration, login, and logout. Several company read routes are placeholders.
-`POST /agent/chat` is registered as a placeholder. Connecting it to retrieval, enforcing document access for each user, and adding the CTF-style challenges are planned.
-Run locally
+
+## Company API and authentication
+
+FastAPI exposes customer and vendor routes alongside Supabase Auth endpoints for registration, login, and logout. Several company read routes are placeholders.
+The staff workspace includes a read-only Ollama agent at `POST /agent/chat`. It can look up business records, search shared document chunks and read supported workspace attachments using the signed-in user’s permissions. See [agent setup and table coverage](RBAC.md#agent-chat).
+
+## Run locally
+
 Install the Python dependencies in a virtual environment:
 ```bash
    python -m venv .venv
@@ -18,7 +27,7 @@ Install and start Ollama, then download the two models:
    ollama pull qwen3.5:4b
    ollama pull embeddinggemma
    ```
-Create a `.env` file next to `main.py` using your development Supabase project's URL and publishable key:
+Create a `.env` file in the same directory as `main.py` using your development Supabase project's URL and publishable key:
 ```dotenv
    NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
@@ -28,7 +37,7 @@ Start FastAPI:
 ```bash
    python -m uvicorn main:app --reload
    ```
-Open Swagger UI to inspect the registered routes.
+Open `http://127.0.0.1:8000` for the workspace or `/docs` for Swagger UI. Apply the Supabase workspace migrations before signing in. See [workspace setup](RBAC.md) for details. API clients using the original bearer-token login and logout can use `/legacy/auth/login` and `/legacy/auth/logout`.
 Try document retrieval
 Use a synthetic vendor policy PDF and call the helpers from the project directory:
 ```python

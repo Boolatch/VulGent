@@ -27,14 +27,15 @@ def save_customer(
     home_address: str = Form(...),
     birth_date: date = Form(...),
 ):
-    """save customer information to the customers table."""
-    result = supabase.table("customers").insert({
+    """save customer information to the users table."""
+    result = supabase.table("users").insert({
         "f_name": f_name,
         "l_name": l_name,
         "email": email,
         "phone_number": phone_number,
         "home_address": home_address,
         "birth_date": birth_date.isoformat(),
+        "role": "Customer",
     }).execute()
 
     return result.data

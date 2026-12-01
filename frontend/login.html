@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VulGent — Sign In</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="auth-page">
+  <header class="app-header">
+    <div class="app-width app-header-row">
+      <a class="app-brand" href="/">VulGent</a>
+      <nav class="app-nav" aria-label="Account">
+        <a href="/login" aria-current="page">Sign in</a>
+        <a href="/register">Register</a>
+      </nav>
+    </div>
+  </header>
+  <main class="container auth-compact">
+    <section class="card">
+      <h1>Sign in</h1>
+      <p id="confirmation" hidden>Confirm your email before signing in.</p>
+      <form id="login-form" method="post" action="/auth/login">
+        <div class="field">
+          <label for="email">Email</label>
+          <input type="email" id="email" name="email" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required />
+        </div>
+        <button type="submit">Sign in</button>
+      </form>
+      <div id="login-status" class="status" role="status"></div>
+    </section>
+  </main>
+  <script>
+    const form = document.getElementById("login-form");
+    const submitButton = form.querySelector("button");
+    const loginStatus = document.getElementById("login-status");
+    document.getElementById("confirmation").hidden = !new URLSearchParams(location.search).has("confirm");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submitButton.disabled = true;
+      loginStatus.className = "status";
+
+      try {
+        const body = new FormData(form);
+        body.set("dashboard", "true");
+        const response = await fetch(form.action, { method: "POST", body });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(typeof data.detail === "string" ? data.detail : "Sign-in failed.");
+        }
+        sessionStorage.setItem("dashboard_has_company", String(data.has_company === true));
+        location.replace("/dashboard");
+      } catch (error) {
+        loginStatus.textContent = error.message;
+        loginStatus.className = "status visible error";
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
