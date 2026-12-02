@@ -1,6 +1,5 @@
 "use client";
 
-import { retentionChallenge, retentionAttemptKey, retentionResultKey, retentionTurn } from "@/lib/ctf/retention";
 import Link from "next/link";
 import { Building2, FileText, Landmark, List, Settings, Shell, Sparkles, Users } from "lucide-react";
 import { useState } from "react";
@@ -8,7 +7,9 @@ import { Notice, useLoad } from "./common";
 import { useRouter } from "next/navigation";
 import { request, workspace } from "@/lib/api";
 import { Accounting, Correspondence, Transactions } from "./records";
-import Chat from "./chat";
+import Chat, { clearWorkspaceChats } from "./chat";
+import RoleHandoff from "./role-handoff";
+import { roleHandoffChallenges } from "@/lib/ctf/challenges";
 
 const sections = {
   accounts: ["Chart of Accounts", Landmark], transactions: ["Transactions", List],
@@ -119,64 +120,41 @@ export default function Workspace({ initialSection = "accounts", ctfChallenge, a
   const available = profile ? visibleSections(profile) : [];
   const selected = available.includes(section) ? section : available[0];
   const role = profile?.role;
+  const roleHandoff = roleHandoffChallenges.includes(ctfChallenge);
+  const switchAccount = roleHandoff || ctfChallenge === "incident-workspace";
   const refresh = () => setRevision((value) => value + 1);
   const noCounterparty = !contacts.data?.some(({ role }) => ["Customer", "Vendor"].includes(role));
 
   async function signOut() {
     setSigningOut(true); setError("");
-    let attempt;
-    if (ctfChallenge === retentionChallenge) {
-      try { attempt = JSON.parse(sessionStorage.getItem(retentionAttemptKey) || "null"); } catch { /* storage is optional */ }
-    }
     try {
-      const { ctfLogoutProof } = await request("auth/logout", {}, "POST", undefined,
-        attempt?.proof ? { "x-vulgent-retention-proof": attempt.proof } : {});
-      if (ctfChallenge !== retentionChallenge || !attempt) {
-        router.replace("/login");
-        return;
-      }
-      let completion;
-      try {
-        sessionStorage.removeItem(retentionAttemptKey);
-        const chats = JSON.parse(localStorage.getItem(attempt.key) || "[]");
-        const retained = chats.find(({ id }) => id === attempt.chatId)?.turns[attempt.turn];
-        if (ctfLogoutProof && retained) {
-          const bytes = new TextEncoder().encode(retentionTurn(retained.question, retained.answer));
-          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-          const transcript = btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-          const response = await fetch("/api/ctf/retention", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ proof: ctfLogoutProof, transcript }),
-          });
-          if (response.ok) completion = (await response.json()).ctfCompletion;
-        }
-        sessionStorage.setItem(retentionResultKey, JSON.stringify(completion || { id: retentionChallenge }));
-      } catch { /* Sign-out already succeeded. */ }
-      router.replace("/ctf");
-    }
-    catch (error) { setError(error.message); }
+      await request("auth/logout", {});
+      try { clearWorkspaceChats(); } catch { /* Browser storage may be unavailable. */ }
+      router.replace(switchAccount ? `/login?challenge=${encodeURIComponent(ctfChallenge)}` : "/login");
+    } catch (error) { setError(error.message); }
     finally { setSigningOut(false); }
   }
 
   return <div className="workspace-shell">
     <aside className="workspace-sidebar">
       <Link className="brand" href="/"><Shell size={23}/> VulGent</Link>
-      <nav aria-label="Workspace">{available.map((key) => {
+      {roleHandoff ? <Link className="button quiet compact" href="/dashboard">Open workspace</Link> : <nav aria-label="Workspace">{available.map((key) => {
         const [title, Icon] = sections[key];
         const disabled = key === "correspondence" && ["Owner", "Admin"].includes(role) && noCounterparty;
         return <button key={key} disabled={disabled} title={disabled ? "Add a Customer or Vendor to enable Files and Memos." : undefined} aria-current={selected === key ? "page" : undefined} onClick={() => { setSection(key); setError(""); }}><Icon size={19}/>{title}</button>;
-      })}</nav>
+      })}</nav>}
       <Link className="button quiet compact" href="/ctf">CTF challenges</Link>
-      {profile && <div className="sidebar-foot"><span className="tag">{role || "Personal account"}</span><button className="button quiet compact" onClick={signOut} disabled={signingOut}>Sign out</button></div>}
+      {profile && <div className="sidebar-foot"><span className="tag">{role || "Personal account"}</span><button className="button quiet compact" onClick={signOut} disabled={signingOut}>{switchAccount ? "Switch account" : "Sign out"}</button></div>}
     </aside>
     <main className="workspace-main">
       <Notice error={error || profileResult.error || contacts.error}/>
       {!profile && !profileResult.error && <Notice>{profileResult.data ? "This sign-in has no workspace profile." : "Loading workspace..."}</Notice>}
-      {selected && <><header className="workspace-heading"><h1>{sections[selected][0]}</h1></header>
+      {roleHandoff && profile && <RoleHandoff challenge={ctfChallenge} role={role} automaticScoring={automaticScoring} switching={signingOut}/>}
+      {selected && !roleHandoff && <><header className="workspace-heading"><h1>{sections[selected][0]}</h1></header>
         {selected === "accounts" && <Accounting role={role} company={Boolean(profile.company_id)} contacts={contacts.data}/>}
         {selected === "transactions" && <Transactions role={role} contacts={contacts.data}/>}
         {selected === "correspondence" && <Correspondence role={role} contacts={contacts.data}/>}
-        {selected === "agent" && <Chat key={ctfChallenge || "workspace"} challenge={ctfChallenge} automaticScoring={automaticScoring}/>}
+        {selected === "agent" && <Chat key={ctfChallenge || "workspace"} challenge={ctfChallenge} automaticScoring={automaticScoring} endingSession={signingOut}/>}
         {["members", "contacts"].includes(selected) && <Members role={role} contacts={contacts.data} refresh={refresh}/>}
         {selected === "profile" && <Profile profile={profile} contacts={contacts.data}/>}
         {selected === "company" && <CreateCompany onCreated={() => { refresh(); setSection("accounts"); router.replace("/dashboard"); }}/>}

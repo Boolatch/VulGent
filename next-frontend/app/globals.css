@@ -84,6 +84,12 @@ svg { flex: none; vertical-align: middle; }
 .auth-card { border: 1px solid var(--line); border-radius: 12px; padding: 30px; max-width: 510px; margin: 42px auto; background: #171310; }
 .auth-card h1 { font: 3.3rem/1 var(--serif); margin-bottom: 22px; letter-spacing: -.02em; }
 .auth-card form, .stack { display: grid; gap: 15px; }
+.demo-credentials { margin-bottom: 22px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 8px; background: #201913; }
+.demo-credentials-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.demo-credentials h2 { margin: 0; font-size: .9rem; font-weight: 650; }
+.demo-credentials dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; margin: 10px 0 0; font-size: .86rem; }
+.demo-credentials dt { color: var(--muted); }
+.demo-credentials dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .auth-switch { color: var(--muted); margin-top: 15px; }
 .auth-switch a { color: var(--copper); }
 .auth-card > p[role="status"] { margin-bottom: 15px; }
@@ -112,6 +118,9 @@ textarea { resize: vertical; }
 .check { display: flex; align-items: center; gap: 7px; }
 input[type=checkbox] { width: auto; }
 .notice { color: var(--muted); margin: 7px 0; }
+.challenge-brief { display: grid; gap: 7px; }
+.challenge-brief h2 { font-size: 1.2rem; }
+.challenge-brief p { color: var(--muted); }
 .error { color: #ffb7a8; }
 .narrow { max-width: 470px; }
 .record-form h2 { margin: 0; }

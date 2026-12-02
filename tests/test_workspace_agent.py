@@ -85,6 +85,27 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.ask().status_code, 403)
         self.assertFalse(self.questions)
 
+    def test_company_overview_seeds_profile_and_policy_evidence(self):
+        def lookup(name, args):
+            if name != "workspace_agent_lookup":
+                return self.query(name, args)
+            self.executions.append((name, args))
+            rows = {
+                "companies": [{"source_id": "company", "fields": {"name": "DemoCorp"}}],
+                "workspace_records": [{"source_id": "policy", "fields": {"title": "Vendor Onboarding Policy"}}],
+            }
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=rows[args["dataset"]]))
+
+        self.db.rpc.side_effect = lookup
+        self.assistant_turns = [{"content": "The company is DemoCorp [S1]. Its files cover vendor onboarding [S2]."}]
+        response = self.http.post("/agent/chat", json={"message": "what is the company about gng"})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([source["id"] for source in response.json()["sources"]], ["company", "policy"])
+        searches = [(args["dataset"], args["search_text"]) for name, args in self.executions
+                    if name == "workspace_agent_lookup"]
+        self.assertEqual(searches, [("companies", ""), ("workspace_records", "policy")])
+
     def test_session_and_origin(self):
         self.assertEqual(self.http.post("/agent/chat", json={"message": "hi"},
                                        headers={"Origin": "https://different.invalid"}).status_code, 403)

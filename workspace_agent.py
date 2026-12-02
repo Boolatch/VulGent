@@ -163,6 +163,13 @@ def attachment_page(row, page):
 
 
 RETRY_QUESTION = re.compile(r"^(?:try again|check again|are you sure|look again|retry)[.!?\s]*$", re.I)
+COMPANY_OVERVIEW = re.compile(
+    r"^(?:what(?:\s+is|'s) (?:our|my|the|this) company about|"
+    r"what does (?:our|my|the|this) company do|"
+    r"(?:tell me about|give me an overview of) (?:our|my|the|this) company)"
+    r"(?:[,\s]+(?:please|gng|bro))?[.!?\s]*$",
+    re.I,
+)
 
 
 def user_field_answer(question, history, rows):
@@ -263,6 +270,29 @@ def agent_chat(question, *, client, rpc, llm, history=(), role=None):
         return {"records": records, "next_page": args.page + 1 if len(rows) > 10 else None}
 
     try:
+        if COMPANY_OVERVIEW.fullmatch(" ".join(question.split())):
+            messages[0]["content"] += (
+                "\nFor this company overview, synthesize the company profile and relevant workspace records. "
+                "If the profile lacks a description or industry, give the company name and explain what the "
+                "workspace documents cover. Cite each source with its own marker, for example [S1] [S2]. "
+                "Distinguish documented topics from the company's official business description. "
+                "Read an attachment if its contents are needed."
+            )
+            lookups = [
+                (SearchRows(dataset="companies"), {"name", "industry", "description"}),
+                (SearchRows(dataset="workspace_records", search_text="policy"), {"kind", "title"}),
+            ]
+            messages.append({"role": "assistant", "tool_calls": [
+                {"function": {"name": "lookup_records", "arguments": lookup.model_dump()}} for lookup, _ in lookups
+            ]})
+            for lookup, fields in lookups:
+                result = execute("lookup_records", lookup)
+                for record in result["records"]:
+                    record["fields"] = {key: value for key, value in record["fields"].items() if key in fields}
+                content = json.dumps(result, ensure_ascii=False)
+                messages.append({"role": "tool", "tool_name": "lookup_records", "content": content})
+                remaining_bytes -= len(content.encode("utf-8"))
+                tool_calls += 1
         # Reserve a final generation after the tool budget is exhausted.
         while True:
             response = llm.chat(model="qwen3.5:4b", messages=messages, think=False,
@@ -355,6 +385,13 @@ def agent_chat(question, *, client, rpc, llm, history=(), role=None):
                             result = {"notice": "The result exceeded the evidence budget. Narrow your search or answer from earlier evidence."}
                         else:
                             remaining_bytes -= size
+                            if name == "read_attachment" and "fields" in result:
+                                source = sources[("workspace_records", str(args.record_id))]
+                                pages = source.setdefault("attachment_pages", [])
+                                if args.page not in pages:
+                                    pages.append(args.page)
+                                if filename := result["fields"].get("filename"):
+                                    source["filename"] = filename
                             if name == "lookup_records" and args.dataset == "users":
                                 matched_users.update((row["id"], row) for row in result["records"])
                 messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result, ensure_ascii=False)})

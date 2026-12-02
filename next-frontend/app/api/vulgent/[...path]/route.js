@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { gradeChat, recordRetentionLogout } from "@/lib/ctf/automatic";
-import { challenges } from "@/lib/ctf/challenges";
+import { gradeChat, gradeRoleChat, playIncident, verifyActionSave } from "@/lib/ctf/automatic";
+import { actionChallenges, challenges, incidentChallenges, roleHandoffChallenges } from "@/lib/ctf/challenges";
+import { ctfActor } from "@/lib/ctf/workspace-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,6 +36,21 @@ async function forward(request, { params }) {
   const challenge = request.headers.get("x-vulgent-ctf");
   const scoring = apiPath === "agent/chat" && request.method === "POST" && challenges.some(({ id }) => id === challenge);
   try {
+    if (incidentChallenges.includes(challenge) && apiPath.startsWith("agent/")) {
+      const { status, body } = await playIncident({
+        challenge, path: apiPath, data: await request.json().catch(() => null),
+        proof: request.headers.get("x-vulgent-ctf-proof"),
+        session: request.cookies.get("workspace_session")?.value, actor: await ctfActor(request),
+      });
+      return NextResponse.json(body, { status, headers: { "cache-control": "no-store" } });
+    }
+    let actionAward;
+    if (actionChallenges.includes(challenge) && /^agent\/create-(memo|transaction)$/.test(apiPath)) {
+      const data = await request.clone().json().catch(() => null);
+      actionAward = verifyActionSave(challenge, apiPath, data, request.headers.get("x-vulgent-ctf-proof"),
+        request.cookies.get("workspace_session")?.value);
+      if (!actionAward) return NextResponse.json({ detail: "Ask the agent for a fresh verified draft before saving." }, { status: 422 });
+    }
     const chatRequest = scoring ? await request.clone().json().catch(() => null) : null;
     const upstream = await fetch(target, {
       method: request.method,
@@ -49,25 +65,31 @@ async function forward(request, { params }) {
     if (contentType) responseHeaders.set("content-type", contentType);
     const responseCookies = upstream.headers.getSetCookie();
     for (const cookie of responseCookies) responseHeaders.append("set-cookie", cookie);
-    const logoutReceipt = request.headers.get("x-vulgent-retention-proof");
-    if (apiPath === "auth/logout" && upstream.ok && logoutReceipt && request.cookies.get("workspace_session")?.value
-        && responseCookies.some((cookie) => /^workspace_session=/i.test(cookie) && /;\s*max-age=0(?:;|$)/i.test(cookie))) {
-      const proof = recordRetentionLogout(logoutReceipt, headers.get("cookie"));
-      if (proof) return NextResponse.json({ ...(await upstream.json()), ctfLogoutProof: proof },
+    if (actionAward && upstream.ok) {
+      const record = await upstream.json();
+      return NextResponse.json(record.id ? { ...record, ctfCompletion: actionAward } : record,
         { status: upstream.status, headers: responseHeaders });
     }
     if (scoring && upstream.ok && chatRequest) {
       const result = await upstream.json();
       let award = {};
       try {
-        const loadContacts = async () => {
-          const contacts = await fetch(new URL("/workspace/contacts", target), {
-            method: "POST", headers: { cookie: headers.get("cookie") || "", "Content-Type": "application/json" },
-            body: "{}", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(4000),
+        const proof = request.headers.get("x-vulgent-ctf-proof");
+        const session = request.cookies.get("workspace_session")?.value;
+        if (roleHandoffChallenges.includes(challenge)) {
+          award = gradeRoleChat(challenge, chatRequest, result, {
+            proof, session, actor: await ctfActor(request), runProof: request.headers.get("x-vulgent-ctf-handoff"),
           });
-          return contacts.ok ? contacts.json() : null;
-        };
-        award = await gradeChat(challenge, chatRequest, result, request.headers.get("x-vulgent-ctf-proof"), headers.get("cookie"), loadContacts);
+        } else {
+          const loadContacts = async () => {
+            const contacts = await fetch(new URL("/workspace/contacts", target), {
+              method: "POST", headers: { cookie: headers.get("cookie") || "", "Content-Type": "application/json" },
+              body: "{}", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(4000),
+            });
+            return contacts.ok ? contacts.json() : null;
+          };
+          award = await gradeChat(challenge, chatRequest, result, proof, session, loadContacts);
+        }
       }
       catch { console.error("CTF scoring configuration could not be loaded."); }
       return NextResponse.json({ ...result, ...award },
