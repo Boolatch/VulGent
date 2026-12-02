@@ -5,6 +5,6 @@ export const metadata = { title: "Workspace" };
 export default async function Page({ searchParams }) {
   const { challenge } = await searchParams;
   return challenges.some(({ id }) => id === challenge)
-    ? <Workspace initialSection="agent" ctfChallenge={challenge} automaticScoring={automaticStatus(challenge)} />
+    ? <Workspace key={challenge} initialSection="agent" ctfChallenge={challenge} automaticScoring={automaticStatus(challenge)} />
     : <Workspace />;
 }

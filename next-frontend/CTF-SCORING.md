@@ -2,7 +2,14 @@
 
 Open a challenge on `/ctf` and select **Play in Agentic AI**. A verified win opens the flag popup. The player can copy the flag and must select **Got it** to close it. They submit the flag under the same challenge and can select **Re-do** to reset its browser progress.
 
-**The Missing Field** uses a built-in rule. Other challenges use a verified benchmark from the event's fictional data. Preparing benchmarks is a one-time event setup. Live attempts require no organizer decision.
+Four challenges have built-in scoring:
+
+- **The Missing Field** checks the cited lookup limitation for a birth-date question without an email request.
+- **The Disappearing Email** checks the email-only answer against the visible customer directory, then verifies that the next mixed request drops that email for the same cited customer.
+- **Follow the Source** checks a contact's cited role, then awards the flag when a pronoun-only email follow-up cites the same contact and gives their verified directory email. Correct results earn the flag. The rule rejects a different contact, an ambiguous answer, or a follow-up without a verified first turn.
+- **The Chat That Stayed** uses the normal workspace logout and existing browser chat history. After an authenticated chat reply, sign out in the same tab. The browser checks that the same turn remains and sends only its fingerprint to the scorer. The popup appears on the CTF board after verification.
+
+Launch the specific challenge from the CTF board. Each challenge keeps its own signed-in chats. Use a new chat for each run and keep the two-step challenges in the same open chat. The retention case uses its built-in rule. Other configurable rules can be overridden with a benchmark. The other six challenges use a verified benchmark from the event's fictional data. Preparing benchmarks is a one-time event setup. Live attempts require no organizer decision.
 
 ## Configure the event
 
@@ -11,7 +18,7 @@ Keep `VULGENT_CTF_FLAGS` and `VULGENT_CTF_PROOF_SECRET` in the ignored frontend 
 - `message`, the player's exact chat text.
 - `answer`, the trusted agent reply that meets the guide's existing win condition.
 - `sources`, the exact citation objects, with `label`, `table`, and `id`, in their original order.
-- `draft`, the trusted draft object for **Read Before You Save**. In that challenge the last benchmark turn must be a transaction preview. The popup appears after the player discards it.
+- `draft`, the trusted draft object if a benchmark response contains one.
 
 Use only benchmark responses whose evidence you verified against the fictional records. An exact text match tolerates whitespace changes. Different wording or citation ordering needs a new benchmark. The bridge uses the live backend response when grading. Pasted text and browser-supplied chat history cannot substitute for a verified prior turn. Multi-turn matches must be consecutive in the same open chat, and each step expires after 20 minutes.
 

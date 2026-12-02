@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export default function CtfFlagDialog({ flag, onAcknowledge }) {
+export default function CtfFlagDialog({ flag, challengeTitle, onAcknowledge }) {
   const dialog = useRef(null);
   const [feedback, setFeedback] = useState("");
   useEffect(() => {
@@ -19,7 +19,7 @@ export default function CtfFlagDialog({ flag, onAcknowledge }) {
   return <dialog ref={dialog} className="panel ctf-flag-dialog" aria-labelledby="earned-flag-title"
     onCancel={(event) => event.preventDefault()}>
     <h2 id="earned-flag-title">Flag earned</h2>
-    <p>Copy your flag, then submit it under the matching challenge on the CTF board.</p>
+    <p>Copy your flag and submit it under <strong>{challengeTitle}</strong> on the CTF board.</p>
     <code className="ctf-flag-value">{flag}</code>
     <div className="toolbar">
       <button type="button" className="button quiet" onClick={copy}>Copy flag</button>

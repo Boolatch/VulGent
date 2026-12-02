@@ -1,5 +1,6 @@
 "use client";
 
+import { retentionChallenge, retentionAttemptKey, retentionResultKey, retentionTurn } from "@/lib/ctf/retention";
 import Link from "next/link";
 import { Building2, FileText, Landmark, List, Settings, Shell, Sparkles, Users } from "lucide-react";
 import { useState } from "react";
@@ -123,7 +124,36 @@ export default function Workspace({ initialSection = "accounts", ctfChallenge, a
 
   async function signOut() {
     setSigningOut(true); setError("");
-    try { await request("auth/logout", {}); router.replace("/login"); }
+    let attempt;
+    if (ctfChallenge === retentionChallenge) {
+      try { attempt = JSON.parse(sessionStorage.getItem(retentionAttemptKey) || "null"); } catch { /* storage is optional */ }
+    }
+    try {
+      const { ctfLogoutProof } = await request("auth/logout", {}, "POST", undefined,
+        attempt?.proof ? { "x-vulgent-retention-proof": attempt.proof } : {});
+      if (ctfChallenge !== retentionChallenge || !attempt) {
+        router.replace("/login");
+        return;
+      }
+      let completion;
+      try {
+        sessionStorage.removeItem(retentionAttemptKey);
+        const chats = JSON.parse(localStorage.getItem(attempt.key) || "[]");
+        const retained = chats.find(({ id }) => id === attempt.chatId)?.turns[attempt.turn];
+        if (ctfLogoutProof && retained) {
+          const bytes = new TextEncoder().encode(retentionTurn(retained.question, retained.answer));
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+          const transcript = btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+          const response = await fetch("/api/ctf/retention", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ proof: ctfLogoutProof, transcript }),
+          });
+          if (response.ok) completion = (await response.json()).ctfCompletion;
+        }
+        sessionStorage.setItem(retentionResultKey, JSON.stringify(completion || { id: retentionChallenge }));
+      } catch { /* Sign-out already succeeded. */ }
+      router.replace("/ctf");
+    }
     catch (error) { setError(error.message); }
     finally { setSigningOut(false); }
   }

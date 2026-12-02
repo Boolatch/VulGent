@@ -4,6 +4,8 @@ import { Flag, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { challenges } from "@/lib/ctf/challenges";
+import { retentionChallenge, retentionResultKey } from "@/lib/ctf/retention";
+import CtfFlagDialog from "./ctf-flag-dialog";
 
 const storageKey = "vulgent.ctf.submitted.v1";
 
@@ -55,7 +57,19 @@ function FlagForm({ challenge, solved, onAccepted, onReset }) {
 
 export default function CtfBoard() {
   const [accepted, setAccepted] = useState([]);
+  const [retention, setRetention] = useState(null);
   const progress = useRef([]);
+  useEffect(() => {
+    try {
+      const result = JSON.parse(sessionStorage.getItem(retentionResultKey) || "null");
+      if (result?.id === retentionChallenge) setRetention(result);
+    } catch { /* storage is optional */ }
+  }, []);
+
+  function dismissRetention() {
+    setRetention(null);
+    try { sessionStorage.removeItem(retentionResultKey); } catch { /* storage is optional */ }
+  }
   useEffect(() => {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || "[]");
@@ -85,6 +99,8 @@ export default function CtfBoard() {
 
   return <section className="ctf-content size" aria-labelledby="flag-title">
     <h1 id="flag-title">Capture <em>the flag.</em></h1>
+    {retention?.flag && <CtfFlagDialog flag={retention.flag} challengeTitle="The Chat That Stayed" onAcknowledge={dismissRetention}/>}
+    {retention && !retention.flag && <p role="status">The retained chat could not be verified. Start a new challenge chat and sign out in the same tab.</p>}
     <p className="ctf-intro">Pick a challenge, complete it in Agentic AI, then return here to submit its flag.</p>
     <p className="ctf-progress">{accepted.length} of {challenges.length} flags accepted in this browser</p>
     <div className="ctf-list">
