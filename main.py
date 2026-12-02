@@ -1,3 +1,11 @@
+import base64
+import logging
+import httpx
+from pydantic import ValidationError
+import re
+from functools import lru_cache
+from tempfile import TemporaryDirectory
+
 import csv  # CSV parsing is included in Python's standard library.
 import json
 import os
@@ -30,8 +38,8 @@ from fastapi.staticfiles import StaticFiles
 from postgrest.exceptions import APIError
 from supabase_auth.errors import AuthApiError
 
-from statement_rows import transactions_from_pdf
-from workspace_agent import ChatRequest, agent_chat
+from statement_rows import transactions_from_attachment
+from workspace_agent import AddContact, ChatRequest, CreateMemo, CreateTransaction, MemoDraft, agent_chat
 
 
 # Load the .env beside this file; existing environment variables take precedence.
@@ -116,7 +124,7 @@ def parse_document(file_path):
                         continue
                     if ocr_reader is None:
                         import easyocr
-                        ocr_reader = easyocr.Reader(["en"], gpu=False)
+                        ocr_reader = easyocr.Reader(["en"], gpu=False, verbose=False)
                     image = page.get_pixmap(dpi=300, clip=region, alpha=False)
                     results = ocr_reader.readtext(
                         image.tobytes("png"), detail=1, decoder="beamsearch",
@@ -179,7 +187,7 @@ def parse_document(file_path):
 
     if file_type in (".png", ".jpg", ".jpeg", ".bmp"):
         import easyocr
-        reader = easyocr.Reader(["en"], gpu=False)
+        reader = easyocr.Reader(["en"], gpu=False, verbose=False)
         extracted_text = "\n".join(reader.readtext(str(path), detail=0))
 
     if extracted_text is None:
@@ -307,6 +315,29 @@ def llm_review_and_address(extracted_text):
     ):
         raise ValueError("LLM review must return document text and a supported document type.")
     return result
+
+@lru_cache(maxsize=8)
+def receipt_transaction(suffix, encoded):
+    """Project the existing receipt parser's output into one display row."""
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / ("receipt" + suffix)
+        path.write_bytes(base64.b64decode("".join(encoded.split()), validate=True))
+        reviewed = parse_document(path)
+    if reviewed["extracted_text_type"] != "receipt":
+        return None
+
+    text = reviewed["extracted_text"]
+    total = re.search(r"^\s*(?:grand total|total(?: amount| paid| due)?|amount paid)\s*:\s*([^\r\n]+)", text, re.I | re.M)
+    if total is None or not re.search(r"\d", total[1]):
+        return None
+    date = re.search(r"^\s*Date:[ \t]*([^\r\n]+)", text, re.I | re.M)
+    merchant = re.search(r"^\s*Name:[ \t]*([^\r\n]+)", text, re.I | re.M)
+    return {
+        "date": date[1].strip() if date else None,
+        "type": merchant[1].strip() if merchant else "Receipt",
+        "amount": total[1].strip(),
+    }
+
 
 def chunk_document_text(text, max_chars=2000, overlap_chars=200):
     """Split reviewed text into bounded chunks, preferring paragraph and word boundaries."""
@@ -1042,6 +1073,7 @@ def authenticated_client(request: Request):
         raise HTTPException(401, "Your session has expired. Sign in again.") from exc
     if not identity or not identity.user:
         raise HTTPException(401, "Sign in to continue.")
+    request.state.workspace_user_id = str(identity.user.id)
     client.postgrest.auth(token)
     return client
 
@@ -1071,8 +1103,26 @@ def workspace(operation: str, arguments: dict[str, Any], client=Depends(authenti
         for record in records:
             encoded = record.get("content_base64")
             if encoded and record["kind"] in {"bank_statement", "chart_of_accounts"}:
-                record["statement_rows"] = transactions_from_pdf(encoded)
+                record["statement_rows"] = transactions_from_attachment(record.get("filename"), encoded)
     return records
+
+
+@app.post("/workspace/receipts/{record_id}/transaction", dependencies=[Depends(same_origin)])
+def workspace_receipt_transaction(record_id: str, client=Depends(authenticated_client)):
+    records = rpc(client, "workspace_read_records", {})
+    record = next((row for row in records if row["kind"] == "receipt" and row["id"] == record_id), None)
+    if record is None:
+        raise HTTPException(404, "Receipt unavailable.")
+    encoded = record.get("content_base64")
+    suffix = Path(record.get("filename") or "").suffix.lower()
+    if not encoded or suffix not in {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".csv", ".txt", ".docx", ".xlsx"}:
+        return {"statement_rows": []}
+    try:
+        row = receipt_transaction(suffix, encoded)
+    except Exception as error:
+        logging.getLogger(__name__).warning("Receipt extraction failed (%s)", type(error).__name__)
+        raise HTTPException(503, "Receipt extraction failed. Reopen Chart of Accounts to retry.") from error
+    return {"statement_rows": [row] if row else []}
 
 
 @app.delete("/workspace/account", dependencies=[Depends(same_origin)])
@@ -1085,12 +1135,82 @@ def delete_account(arguments: dict[str, Any], response: Response, client=Depends
     return {"message": "Account deleted."}
 
 
-@app.post("/agent/chat", dependencies=[Depends(same_origin)])
-def agent(body: ChatRequest, client=Depends(authenticated_client)):
+def agent_profile(client):
     profiles = rpc(client, "workspace_profile", {})
     if not profiles or not profiles[0]["company_id"] or profiles[0]["role"] not in {"Owner", "Admin", "Employee"}:
         raise HTTPException(403, "Company staff access is required.")
-    return agent_chat(body.message, client=client, rpc=rpc, llm=agent_llm)
+    return profiles[0]
+
+
+@app.get("/agent/history-scope")
+def agent_history_scope(request: Request, client=Depends(authenticated_client)):
+    profile = agent_profile(client)
+    return {"scope": [request.state.workspace_user_id, profile["company_id"], profile["role"]]}
+
+
+@app.post("/agent/chat", dependencies=[Depends(same_origin)])
+def agent(body: ChatRequest, client=Depends(authenticated_client)):
+    profile = agent_profile(client)
+    return agent_chat(body.message, client=client, rpc=rpc, llm=agent_llm, history=body.history, role=profile["role"])
+
+
+@app.post("/agent/memo-draft", dependencies=[Depends(same_origin)])
+def agent_memo_draft(body: ChatRequest, client=Depends(authenticated_client)):
+    if agent_profile(client)["role"] not in {"Owner", "Admin"}:
+        raise HTTPException(403, "Owner or Admin access is required.")
+    try:
+        response = agent_llm.chat(
+            model="qwen3.5:4b", think=False, format=MemoDraft.model_json_schema(),
+            messages=[
+                {"role": "system", "content": "Draft a title and memo from the user's instructions. "
+                 "Do not invent missing facts or claim that a memo has been sent."},
+                {"role": "user", "content": body.message},
+            ],
+            options={"num_predict": 750},
+        )
+        return MemoDraft.model_validate_json(response.message.content or "")
+    except httpx.TimeoutException as error:
+        raise HTTPException(504, "The memo draft timed out.") from error
+    except (ConnectionError, httpx.RequestError, ollama.ResponseError, ValidationError) as error:
+        raise HTTPException(503, "The memo could not be drafted. You can write it in the form.") from error
+
+
+@app.post("/agent/create-memo", dependencies=[Depends(same_origin)])
+def agent_create_memo(body: CreateMemo, client=Depends(authenticated_client)):
+    if agent_profile(client)["role"] not in {"Owner", "Admin"}:
+        raise HTTPException(403, "Owner or Admin access is required.")
+    record_id = rpc(client, "workspace_write_record", {
+        "action": "add",
+        "record_kind": "memo",
+        "record_title": body.title,
+        "memo_text": body.memo,
+        "counterparty": str(body.counterparty),
+    })
+    return {"id": record_id}
+
+
+@app.post("/agent/create-transaction", dependencies=[Depends(same_origin)])
+def agent_create_transaction(body: CreateTransaction, client=Depends(authenticated_client)):
+    if agent_profile(client)["role"] not in {"Owner", "Admin"}:
+        raise HTTPException(403, "Owner or Admin access is required.")
+    record_id = rpc(client, "workspace_write_record", {
+        "action": "add",
+        "record_kind": "transaction",
+        "record_title": body.title,
+        "transaction_amount": str(body.amount),
+        "counterparty": str(body.counterparty) if body.counterparty else None,
+    })
+    return {"id": record_id}
+
+
+@app.post("/agent/add-contact", dependencies=[Depends(same_origin)])
+def agent_add_contact(body: AddContact, client=Depends(authenticated_client)):
+    if agent_profile(client)["role"] != "Employee":
+        raise HTTPException(403, "Employee access is required.")
+    rpc(client, "workspace_employee_contact", {
+        "action": "add", "member_email": body.email, "assigned_role": body.role,
+    })
+    return {"email": body.email, "role": body.role}
 
 
 def test_search_documents():

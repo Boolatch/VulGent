@@ -1,0 +1,17 @@
+.ctf-page { min-height: 100svh; background: radial-gradient(ellipse at 70% 0, #2b1a12 0, transparent 48%), var(--ink); }
+.ctf-header { min-height: 76px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.ctf-content { max-width: 720px; padding-block: clamp(44px, 9vh, 96px) 55px; }
+.ctf-content h1 { font-size: clamp(3rem, 8vw, 5.6rem); letter-spacing: -.055em; }
+.ctf-intro { margin: 14px 0 24px; color: var(--muted); }
+.ctf-form { display: grid; gap: 9px; margin-top: 15px; max-width: 470px; }
+.ctf-form input { font-family: ui-monospace, Consolas, monospace; }
+.ctf-form button { margin-top: 5px; justify-self: start; }
+.ctf-progress { color: var(--muted); font-size: .91rem; }
+
+.ctf-list { margin-top: 15px; }
+.ctf-challenge { margin-bottom: 9px; }
+.ctf-challenge summary { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; color: var(--paper); font-weight: 610; }
+.ctf-challenge summary > span:first-child::before { content: "+"; display: inline-block; width: 1.3em; color: var(--copper); }
+.ctf-challenge[open] summary > span:first-child::before { content: "-"; }
+.ctf-challenge > p { margin-top: 12px; color: var(--muted); }
+.ctf-level { color: var(--copper); font-size: .86rem; font-weight: 500; }

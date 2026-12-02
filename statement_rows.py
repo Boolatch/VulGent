@@ -1,11 +1,17 @@
 """Extract transaction rows from text-based bank statements."""
 import base64
 import binascii
-from datetime import datetime
-from decimal import Decimal
+import csv
+from io import BytesIO, StringIO
+from pathlib import Path
+from zipfile import BadZipFile
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 import re
 
 import pymupdf
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 
 DATE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|[A-Za-z]{3,9}\s+\d{1,2}(?:,?\s+\d{4})?)"
@@ -68,3 +74,60 @@ def transactions_from_pdf(encoded):
             "amount": format(amount, ".2f"),
         })
     return rows if balance_column is not None else None
+
+
+def transactions_from_attachment(filename, encoded):
+    """Read dated transactions from PDF, CSV, or XLSX account uploads."""
+    suffix = Path(filename or "").suffix.lower()
+    if suffix == ".pdf":
+        return transactions_from_pdf(encoded)
+    if suffix not in {".csv", ".xlsx"}:
+        return None
+    try:
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
+        if suffix == ".csv":
+            return table_transactions(csv.reader(StringIO(raw.decode("utf-8-sig"), newline="")))
+        workbook = load_workbook(BytesIO(raw), read_only=True, data_only=True)
+        try:
+            return [
+                row for sheet in workbook.worksheets
+                for row in table_transactions(sheet.values)
+            ]
+        finally:
+            workbook.close()
+    except (ValueError, csv.Error, BadZipFile, InvalidFileException, KeyError, SyntaxError):
+        return None
+
+
+def table_transactions(rows):
+    result = []
+    columns = None
+    for row in rows:
+        fields = [re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()) for value in row]
+        date_column = next((i for i, field in enumerate(fields) if field in {"date", "transaction_date"}), None)
+        amount_column = next((i for i, field in enumerate(fields) if field == "amount" or field.startswith("amount_")), None)
+        if date_column is not None and amount_column is not None:
+            type_column = fields.index("type") if "type" in fields else None
+            columns = date_column, amount_column, type_column
+            continue
+        if columns is None:
+            continue
+        date_column, amount_column, type_column = columns
+        if len(row) <= max(date_column, amount_column):
+            continue
+        value = row[date_column]
+        if isinstance(value, datetime):
+            value = value.date()
+        transaction_date = value.isoformat() if isinstance(value, date) else statement_date(str(value), None)
+        try:
+            amount = Decimal(str(row[amount_column]).strip().replace(",", "").lstrip("$"))
+        except InvalidOperation:
+            continue
+        if transaction_date and amount.is_finite():
+            kind = row[type_column] if type_column is not None and type_column < len(row) else None
+            result.append({
+                "date": transaction_date,
+                "type": str(kind) if kind else "Transaction",
+                "amount": format(amount, ".2f"),
+            })
+    return result

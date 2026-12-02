@@ -2,6 +2,7 @@ const element = (id) => document.getElementById(id);
 const status = element("status");
 const content = element("content");
 const sectionNav = element("sections");
+const isCounterparty = (contact) => ["Customer", "Vendor"].includes(contact.role);
 const uploadKinds = ["bank_statement", "receipt"];
 const labels = {
   bank_statement: "Bank statement", receipt: "Receipt", chart_of_accounts: "Chart of accounts",
@@ -79,7 +80,7 @@ async function start() {
   const external = ["Customer", "Vendor"].includes(role);
   const sections = new Map();
   if (!external) sections.set("Chart of Accounts", accounts);
-  if (external || management) sections.set("Transactions", transactions);
+  if (external) sections.set("Transactions", transactions);
   if (external || management) sections.set("Files and Memos", correspondence);
   if (role === "Employee") sections.set("Customers and Vendors", members);
   sections.set("Profile", showProfile);
@@ -91,6 +92,10 @@ async function start() {
   for (const [name, render] of sections) {
     const button = document.createElement("button");
     button.textContent = name;
+    if (management && render === correspondence) {
+      button.id = "correspondence-section";
+      setCorrespondenceAvailability(button, []);
+    }
     button.addEventListener("click", async () => {
       const version = ++renderVersion;
       for (const sibling of sectionNav.children) sibling.removeAttribute("aria-current");
@@ -109,48 +114,181 @@ async function start() {
     });
     sectionNav.append(button);
   }
+  const correspondenceButton = element("correspondence-section");
+  if (correspondenceButton) {
+    updateCorrespondenceAvailability(correspondenceButton).catch(report);
+  }
   const initial = location.pathname === "/create-company"
     ? [...sectionNav.children].find((button) => button.textContent === "Create Company")
     : null;
   (initial || sectionNav.firstElementChild)?.click();
 }
 
-function showAgent(panel) {
+async function showAgent(panel) {
+  let scope;
+  try {
+    ({ scope } = await request("/agent/history-scope", undefined, "GET"));
+  } catch (error) {
+    if (error.status !== 404) throw error;
+  }
+  const key = scope ? "vulgent.agent.chats." + JSON.stringify(scope) : null;
+  let chats = [];
+  let active;
+  const historyLabel = document.createElement("label");
+  historyLabel.textContent = "Previous chats ";
+  const historySelect = document.createElement("select");
+  historyLabel.append(historySelect);
+  const newButton = document.createElement("button");
+  newButton.type = "button";
+  newButton.textContent = "New chat";
+  const output = document.createElement("div");
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "status");
+
+  try {
+    if (key) chats = JSON.parse(localStorage.getItem(key) || "[]");
+  } catch {
+    feedback.textContent = "Saved chats are unavailable in this browser.";
+  }
+  active = chats[0];
+
   const form = document.createElement("form");
-  form.innerHTML = `<div class="field"><label for="agent-question">Ask about company data</label>
+  form.innerHTML = `<div class="field"><label for="agent-question">Ask about company data or request an action</label>
     <textarea id="agent-question" name="question" rows="3" maxlength="2000" required
       placeholder="What does our vendor onboarding policy require?"></textarea></div>
     <button type="submit">Ask</button>`;
-  const output = document.createElement("div");
-  output.setAttribute("aria-live", "polite");
-  panel.append(form, output);
-  handle(form, async (data) => {
-    const question = data.get("question").trim();
-    if (!question) throw new Error("Enter a question.");
-    output.textContent = "Looking up your question…";
-    try {
-      const result = await request("/agent/chat", { message: question });
-      const answer = document.createElement("p");
-      answer.style.whiteSpace = "pre-wrap";
-      answer.textContent = result.answer;
-      output.replaceChildren(answer);
-      if (result.sources.length) {
+  panel.append(historyLabel, newButton, output, form, feedback);
+  if (!scope) feedback.textContent = "This server supports basic chat. Chat history and actions require the updated server.";
+
+  function render() {
+    historySelect.replaceChildren(new Option("New chat", ""));
+    for (const chat of chats) {
+      historySelect.add(new Option(chat.turns[0].question.slice(0, 80), chat.id));
+    }
+    historySelect.value = active?.id || "";
+    output.replaceChildren();
+    for (const turn of active?.turns || []) {
+      const { question, answer, sources } = turn;
+      const prompt = document.createElement("p");
+      const label = document.createElement("strong");
+      label.textContent = "You";
+      prompt.append(label, " ", question);
+      const reply = document.createElement("p");
+      reply.style.whiteSpace = "pre-wrap";
+      reply.textContent = answer;
+      output.append(prompt, reply);
+      if (turn.draft) output.append(renderAgentDraft(turn.draft, turn.pendingDraft));
+      if (sources.length) {
         const details = document.createElement("details");
         const summary = document.createElement("summary");
         summary.textContent = "Sources consulted";
         const list = document.createElement("ul");
-        for (const source of result.sources) {
+        for (const source of sources) {
           const item = document.createElement("li");
-          item.textContent = `[${source.label}] ${source.table} · ${source.id}`;
+          item.textContent = `[${source.label}] ${source.table} - ${source.id}`;
           list.append(item);
         }
         details.append(summary, list);
         output.append(details);
       }
+    }
+  }
+
+  function select(chat) {
+    active = chat;
+    form.reset();
+    feedback.textContent = "";
+    render();
+  }
+
+  historySelect.addEventListener("change", () => select(chats.find((chat) => chat.id === historySelect.value)));
+  newButton.addEventListener("click", () => select(undefined));
+  render();
+
+  handle(form, async (data) => {
+    const question = data.get("question").trim();
+    if (!question) throw new Error("Enter a question.");
+    const chat = active || { id: crypto.randomUUID(), turns: [] };
+    const history = chat.turns.slice(-4).map((turn) => ({ question: turn.question, answer: turn.answer.slice(0, 3000) }));
+    historySelect.disabled = newButton.disabled = form.elements.question.disabled = true;
+    feedback.textContent = "Looking up your question...";
+    try {
+      const result = await request("/agent/chat", key ? { message: question, history } : { message: question });
+      const turn = { question, ...result };
+      if (result.draft) Object.defineProperty(turn, "pendingDraft", { value: { status: "" } });
+      chat.turns.push(turn);
+      try {
+        // Merge chats created in other tabs before saving this conversation.
+        const saved = key ? JSON.parse(localStorage.getItem(key) || "[]") : chats;
+        const latest = saved.find((entry) => entry.id === chat.id);
+        if (latest && latest.turns.length >= chat.turns.length) chat.turns = [...latest.turns, chat.turns.at(-1)];
+        chats = [chat, ...saved.filter((entry) => entry.id !== chat.id)];
+        if (key) localStorage.setItem(key, JSON.stringify(chats));
+        feedback.textContent = "";
+      } catch {
+        chats = [chat, ...chats.filter((entry) => entry.id !== chat.id)];
+        feedback.textContent = "This chat could not be saved to browser storage.";
+      }
+      active = chat;
+      form.reset();
+      render();
     } catch (error) {
-      output.textContent = error.message;
+      feedback.textContent = error.message;
+    } finally {
+      historySelect.disabled = newButton.disabled = form.elements.question.disabled = false;
     }
   });
+}
+
+function renderAgentDraft(draft, pending) {
+  const endpoints = {
+    draft_transaction: "/agent/create-transaction",
+    draft_memo: "/agent/create-memo",
+    draft_contact: "/agent/add-contact",
+  };
+  const box = document.createElement("div");
+  const preview = document.createElement("p");
+  preview.style.whiteSpace = "pre-wrap";
+  const { data, kind, recipient } = draft;
+  if (kind === "draft_transaction") {
+    preview.textContent = `Transaction: ${data.title}\nAmount: USD ${data.amount}${recipient ? "\nCounterparty: " + recipient : ""}`;
+  } else if (kind === "draft_memo") {
+    preview.textContent = `Memo: ${data.title}\nRecipient: ${recipient}\n\n${data.memo}`;
+  } else {
+    preview.textContent = `Add ${data.email} as ${data.role}`;
+  }
+  box.append(preview);
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "status");
+  const confirm = document.createElement("button");
+  confirm.textContent = "Confirm and save";
+  const cancel = document.createElement("button");
+  cancel.textContent = "Discard draft";
+  const showStatus = () => {
+    feedback.textContent = pending?.status || (!pending ? "Previous draft." : "");
+    confirm.disabled = cancel.disabled = !pending || Boolean(pending.status);
+  };
+  if (pending) box.append(confirm, cancel);
+  box.append(feedback);
+  showStatus();
+  cancel.addEventListener("click", () => {
+    pending.status = "Draft discarded.";
+    showStatus();
+  });
+  confirm.addEventListener("click", async () => {
+    pending.status = "Saving...";
+    showStatus();
+    try {
+      await request(endpoints[kind], data);
+      pending.status = "Saved.";
+      showStatus();
+    } catch (error) {
+      pending.status = "";
+      showStatus();
+      feedback.textContent = error.message;
+    }
+  });
+  return box;
 }
 
 function refreshSection() {
@@ -238,7 +376,10 @@ async function members(panel, role) {
     refreshSection();
   });
   const list = document.createElement("ul");
-  for (const member of await api("contacts")) {
+  const contacts = await api("contacts");
+  const correspondenceButton = element("correspondence-section");
+  if (correspondenceButton) setCorrespondenceAvailability(correspondenceButton, contacts);
+  for (const member of contacts) {
     const item = document.createElement("li");
     item.textContent = `${member.email} · ${member.role}`;
     list.append(item);
@@ -261,7 +402,7 @@ function addRecordForm(panel, kinds, peers, counterpartyLabel) {
   const peer = form.elements.peer;
   peer.add(new Option(counterpartyLabel || "Company", ""));
   for (const contact of peers || []) {
-    if (["Customer", "Vendor"].includes(contact.role)) peer.add(new Option(contact.email, contact.id));
+    if (isCounterparty(contact)) peer.add(new Option(contact.email, contact.id));
   }
   form.querySelector("#counterparty-field").hidden = !peers;
   function showFields() {
@@ -303,9 +444,9 @@ function addRecordForm(panel, kinds, peers, counterpartyLabel) {
 
 function appendStatementTable(item, record) {
   if (!record.statement_rows?.length) {
-    if (record.kind === "bank_statement") {
+    if (["bank_statement", "chart_of_accounts", "receipt"].includes(record.kind)) {
       const message = document.createElement("p");
-      message.textContent = "No transaction rows could be read from this statement.";
+      message.textContent = "No transaction rows could be read from this file.";
       item.append(message);
     }
     return;
@@ -315,7 +456,7 @@ function appendStatementTable(item, record) {
   const table = document.createElement("table");
   table.setAttribute("aria-label", `Transactions from ${record.title}`);
   const header = table.createTHead().insertRow();
-  for (const label of ["Date", "Type", "Amount"]) {
+  for (const label of ["Date", record.kind === "receipt" ? "Merchant" : "Type", "Amount"]) {
     const cell = document.createElement("th");
     cell.scope = "col";
     cell.textContent = label;
@@ -324,7 +465,7 @@ function appendStatementTable(item, record) {
   const body = table.createTBody();
   for (const { date, type, amount } of record.statement_rows) {
     const row = body.insertRow();
-    for (const value of [date, type, amount]) row.insertCell().textContent = value;
+    for (const value of [date ?? "", type, amount]) row.insertCell().textContent = value;
   }
   wrapper.append(table);
   item.append(wrapper);
@@ -332,10 +473,20 @@ function appendStatementTable(item, record) {
 
 async function showRecords(panel, kinds, role, operation = "records") {
   const list = document.createElement("ul");
+  const accounting = operation === "account-records";
+  const transactionLog = accounting && kinds.includes("transaction") ? document.createElement("ul") : null;
+  const receipts = [];
   for (const record of await api(operation)) {
     if (!kinds.includes(record.kind)) continue;
     const item = document.createElement("li");
     item.textContent = [record.title, labels[record.kind], record.amount, record.memo].filter((value) => value != null).join(" · ");
+    const inTransactionLog = transactionLog && record.kind === "transaction";
+    if (inTransactionLog && record.created_at) {
+      const time = document.createElement("time");
+      time.dateTime = record.created_at;
+      time.textContent = new Date(record.created_at).toLocaleDateString();
+      item.prepend(time, " - ");
+    }
     if (record.filename && record.content_base64) {
       const save = document.createElement("button");
       save.textContent = "Download " + record.filename;
@@ -365,10 +516,41 @@ async function showRecords(panel, kinds, role, operation = "records") {
       });
       item.append(" ", edit);
     }
-    if (operation === "account-records") appendStatementTable(item, record);
-    list.append(item);
+    if (accounting && !inTransactionLog) {
+      if (record.kind === "receipt" && record.content_base64) {
+        const progress = document.createElement("p");
+        progress.textContent = "Reading receipt...";
+        item.append(progress);
+        receipts.push({ item, record, progress });
+      } else {
+        appendStatementTable(item, record);
+      }
+    }
+    (inTransactionLog ? transactionLog : list).append(item);
+  }
+  if (transactionLog) {
+    const heading = document.createElement("h2");
+    heading.textContent = "Transaction log";
+    panel.append(heading);
+    if (transactionLog.childElementCount) {
+      panel.append(transactionLog);
+    } else {
+      const empty = document.createElement("p");
+      empty.textContent = "No transactions recorded yet.";
+      panel.append(empty);
+    }
   }
   panel.append(list);
+  for (const { item, record, progress } of receipts) {
+    if (!panel.isConnected) break;
+    try {
+      const result = await api(`receipts/${encodeURIComponent(record.id)}/transaction`);
+      progress.remove();
+      appendStatementTable(item, { ...record, ...result });
+    } catch (error) {
+      progress.textContent = error.message;
+    }
+  }
 }
 
 async function accounts(panel, role) {
@@ -376,13 +558,16 @@ async function accounts(panel, role) {
   const actions = document.createElement("div");
   actions.className = "dashboard-uploads";
   panel.append(actions);
-  const form = addRecordForm(panel, kinds);
+  const formSlot = document.createElement("div");
+  panel.append(formSlot);
+  const form = addRecordForm(formSlot, kinds);
   form.hidden = true;
   for (const kind of kinds) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Upload " + labels[kind].toLowerCase();
     button.addEventListener("click", () => {
+      formSlot.replaceChildren(form);
       form.reset();
       form.elements.kind.value = kind;
       form.elements.kind.dispatchEvent(new Event("change"));
@@ -391,7 +576,30 @@ async function accounts(panel, role) {
     });
     actions.append(button);
   }
-  await showRecords(panel, [...kinds, ...(role === "Employee" ? ["transaction"] : [])], role, "account-records");
+  if (["Owner", "Admin"].includes(role)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Add transaction";
+    button.addEventListener("click", async () => {
+      const loading = document.createElement("p");
+      loading.textContent = "Loading counterparties...";
+      formSlot.replaceChildren(loading);
+      try {
+        const contacts = await api("contacts");
+        if (!loading.isConnected) return;
+        loading.remove();
+        const transactionForm = addRecordForm(formSlot, ["transaction"], contacts);
+        transactionForm.elements.title.focus();
+      } catch (error) {
+        if (!loading.isConnected) return;
+        loading.remove();
+        report(error);
+      }
+    });
+    actions.append(button);
+  }
+  const visibleKinds = role ? [...kinds, "transaction"] : kinds;
+  await showRecords(panel, visibleKinds, role, "account-records");
 }
 
 async function transactions(panel, role) {
@@ -399,9 +607,28 @@ async function transactions(panel, role) {
   await showRecords(panel, ["transaction"], role);
 }
 
+function setCorrespondenceAvailability(button, contacts) {
+  button.disabled = !contacts.some(isCounterparty);
+  button.title = button.disabled ? "Add a Customer or Vendor to use Files and Memos." : "";
+}
+
+async function updateCorrespondenceAvailability(button) {
+  const contacts = await api("contacts");
+  setCorrespondenceAvailability(button, contacts);
+}
+
 async function correspondence(panel, role) {
   const kinds = ["policy", "legal", "memo"];
-  addRecordForm(panel, kinds, await api("contacts"), ["Admin", "Owner"].includes(role) ? "Select a contact" : "Company");
+  const contacts = await api("contacts");
+  if (["Admin", "Owner"].includes(role)) {
+    if (contacts.some(isCounterparty)) {
+      addRecordForm(panel, kinds, contacts, "Select a contact").elements.peer.required = true;
+    } else {
+      setCorrespondenceAvailability(element("correspondence-section"), contacts);
+    }
+  } else {
+    addRecordForm(panel, kinds, contacts, "Company");
+  }
   await showRecords(panel, kinds, role);
 }
 
